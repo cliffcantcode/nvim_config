@@ -110,6 +110,7 @@ M.replacements = {
   ["acknoledge"] = "acknowledge",
   ["Documnet"] = "Document",
   ["containter"] = "container",
+  ["complexs"] = "complexes",
 }
 
 M.filetype_replacements = {
@@ -187,6 +188,10 @@ M.filetype_replacements = {
 
 M.excluded_files = {
   "autocorrect.lua",
+  -- Zig test files hold intentional misspellings outside `test` blocks too
+  -- (e.g. top-level fixture consts). Basename only, so a `tests/` dir or a
+  -- name like `contest/` doesn't exclude unrelated files.
+  "[^/]*test[^/]*%.zig$",
 }
 
 -- Helpers
@@ -195,16 +200,17 @@ local function is_readonly(bufnr)
   return vim.bo[bufnr].readonly or not vim.bo[bufnr].modifiable
 end
 
-local function is_excluded(filepath, bufnr)
-  if is_readonly(bufnr) then
-    return true
-  end
+local function path_is_excluded(filepath)
   for _, pattern in ipairs(M.excluded_files) do
     if filepath:match(pattern) then
       return true
     end
   end
   return false
+end
+
+local function is_excluded(filepath, bufnr)
+  return is_readonly(bufnr) or path_is_excluded(filepath)
 end
 
 -- Core autocorrect logic
@@ -260,16 +266,42 @@ local function apply_rules_to_line(line, rules)
   return line
 end
 
+-- Zig tests hold intentional misspellings as input data, so their lines are
+-- left alone. The block end is the first `}` alone on a line at the same
+-- indent as `test` (zig fmt guarantees this), which avoids miscounting braces
+-- inside string literals. An unclosed test skips to EOF: fail safe, not fix.
+local function zig_test_lines(lines)
+  local skip = {}
+  local i = 1
+  while i <= #lines do
+    local indent = lines[i]:match("^(%s*)test[%s{]")
+    if indent then
+      skip[i] = true
+      if not lines[i]:match("{%s*}%s*$") then
+        i = i + 1
+        while i <= #lines do
+          skip[i] = true
+          if lines[i]:match("^(%s*)}%s*$") == indent then break end
+          i = i + 1
+        end
+      end
+    end
+    i = i + 1
+  end
+  return skip
+end
+
 -- Apply replacements without polluting the changelist used by g; / g,.
-local function autocorrect_buffer(bufnr, rules)
+local function autocorrect_buffer(bufnr, rules, ft)
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
   local active_rules = active_rules_for_text(table.concat(lines, "\n"), rules)
   if #active_rules == 0 then return end
 
+  local skip = ft == "zig" and zig_test_lines(lines) or {}
   local changed = {}
 
   for i, orig_line in ipairs(lines) do
-    if orig_line and orig_line ~= "" then
+    if orig_line and orig_line ~= "" and not skip[i] then
       local fixed = apply_rules_to_line(orig_line, active_rules)
       if fixed ~= orig_line then
         changed[#changed + 1] = { lnum = i, line = fixed }
@@ -403,6 +435,55 @@ function M.run_tests()
       )
     end
   end
+
+  -- Lines inside Zig test blocks are skipped; lines outside are not.
+  local zig_source = {
+    'const x = "acces";',                -- 1: outside
+    'test "parses acces" {',             -- 2: skip
+    '    const s = "{";',                -- 3: skip (brace in string)
+    "    if (true) {",                   -- 4: skip
+    "    }",                             -- 5: skip (inner close)
+    "}",                                 -- 6: skip (test close)
+    "test {}",                           -- 7: skip (one-liner)
+    "const y = 1;",                      -- 8: outside
+    "const S = struct {",                -- 9: outside
+    "    test decl {",                   -- 10: skip (nested test)
+    "        _ = 1;",                    -- 11: skip
+    "    }",                             -- 12: skip
+    "    const z = 2;",                  -- 13: outside
+    "};",                                -- 14: outside
+  }
+  local expected_skip = { [2] = true, [3] = true, [4] = true, [5] = true, [6] = true,
+    [7] = true, [10] = true, [11] = true, [12] = true }
+  local got_skip = zig_test_lines(zig_source)
+  for lnum = 1, #zig_source do
+    if (got_skip[lnum] or false) ~= (expected_skip[lnum] or false) then
+      error(
+        "[autocorrect test failed] zig_test_lines line " .. lnum .. "\n"
+        .. "Line:     " .. zig_source[lnum] .. "\n"
+        .. "Expected skip: " .. tostring(expected_skip[lnum] or false)
+      )
+    end
+  end
+
+  local path_tests = {
+    { path = "/src/differential_test.zig", excluded = true },
+    { path = "/src/test_utils.zig", excluded = true },
+    { path = "/src/tests.zig", excluded = true },
+    { path = "/src/tests/parser.zig", excluded = false },
+    { path = "/contest/main.zig", excluded = false },
+    { path = "/src/main.zig", excluded = false },
+    { path = "/notes/test_plan.md", excluded = false },
+  }
+  for _, t in ipairs(path_tests) do
+    if path_is_excluded(t.path) ~= t.excluded then
+      error(
+        "[autocorrect test failed] path_is_excluded\n"
+        .. "Path:     " .. t.path .. "\n"
+        .. "Expected: " .. tostring(t.excluded)
+      )
+    end
+  end
 end
 
 -- Autocmd setup
@@ -431,7 +512,7 @@ local function setup_autocmd()
       )
 
       pcall(vim.cmd, "silent keepjumps keepalt undojoin")
-      autocorrect_buffer(bufnr, combined)
+      autocorrect_buffer(bufnr, combined, ft)
     end,
   })
 end
