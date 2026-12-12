@@ -71,6 +71,7 @@ vim.g.switch_custom_definitions = vim.g.switch_custom_definitions or {
   { "estrogen", "progesterone" },
   { "numerator", "denominator" },
   { "wide", "tall" },
+  { "mono", "stereo" },
 }
 
 local ft_defaults = {
