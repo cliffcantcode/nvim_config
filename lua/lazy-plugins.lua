@@ -36,6 +36,7 @@ require('lazy').setup({
         "tutor",
         "zipPlugin",
         -- Because we have oil as the explorer.
+        "dir",
         "netrwPlugin",
         "netrw",
         "netrwSettings",

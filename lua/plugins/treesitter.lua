@@ -1,11 +1,22 @@
 return {
   { -- Highlight, edit, and navigate code
     'nvim-treesitter/nvim-treesitter',
+    branch = "master",
     event = { "BufReadPost", "BufNewFile" },
     build = ':TSUpdate',
-    dependencies = { "nvim-treesitter/nvim-treesitter-textobjects" },
+    dependencies = { "nvim-treesitter/nvim-treesitter-textobjects", branch = "master" },
     main = 'nvim-treesitter.configs', -- Sets main module to use for opts
     -- [[ Configure Treesitter ]] See `:help nvim-treesitter`
+    init = function()
+      if vim.fn.has("nvim-0.13") == 0 then return end
+
+      -- Load the bundled Vimscript parser before the plugin shadows it.
+      vim.treesitter.language.add("vim")
+
+      -- The master branch expects a single node for Markdown fence languages.
+      local path = vim.env.VIMRUNTIME .. "/queries/markdown/injections.scm"
+      vim.treesitter.query.set("markdown", "injections", table.concat(vim.fn.readfile(path), "\n"))
+    end,
     opts = {
       ensure_installed = { 'zig', 'bash', 'c', 'cpp', 'python', 'diff', 'lua', 'luadoc', 'markdown', 'markdown_inline', 'query', 'vim', 'vimdoc', 'html', 'css', 'javascript' },
       -- Autoinstall languages that are not installed
